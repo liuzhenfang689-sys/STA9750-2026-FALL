@@ -1,7 +1,1133 @@
+---
+title: "Mapping Chinese Communities"
+subtitle: "U.S. Metro Areas and New York City"
+format:
+  html:
+    theme: flatly
+    title-block-banner: "#142C3E"
+    title-block-banner-color: "#FFFFFF"
+    toc: true
+    toc-title: "Contents"
+    toc-location: right
+    toc-depth: 3
+    toc-expand: true
+    code-fold: true
+    code-summary: "View R code"
+    include-in-header:
+      text: |
+        <style>
+        body { background: #fbfaf7; color: #243442; }
+        .quarto-title-banner {
+          padding-block: 2.25rem;
+          border-bottom: 4px solid #69b4aa;
+        }
+        .quarto-title-banner .title {
+          font: 700 clamp(2rem, 4.5vw, 3.4rem)/1.1 Georgia, serif;
+        }
+        .quarto-title-banner .subtitle { color: #d4e9e7; }
+        #quarto-document-content h2 {
+          color: #142c3e;
+          font: 700 1.8rem/1.2 Georgia, serif;
+        }
+        #quarto-document-content h3 { color: #214e53; font-size: 1.3rem; }
+        #quarto-document-content h4 { color: #142c3e; font-size: 1.12rem; }
+        #quarto-document-content .callout {
+          background: #ffffff;
+          border-radius: 0.6rem;
+        }
+        #quarto-document-content .callout h3 {
+          font-size: 1rem;
+          margin-block: 0.75rem 0.25rem;
+        }
+        #TOC .nav-link.active {
+          color: #17635c !important;
+          border-left-color: #17635c !important;
+          font-weight: 600;
+        }
+        details.code-fold > summary { color: #17635c; font-size: 0.88rem; }
+        #quarto-document-content table { font-variant-numeric: tabular-nums; }
+        </style>
+execute:
+  echo: true
+  message: false
+---
 
-  ---
-  title: "Mini-Project Placeholder"
-  ---
-  
-  This is a placeholder for STA9750 Mini-Project 3. Check back soon for more!
-  
+
+## 🗂️ Data Preparation
+
+::: {.callout-note title="Data Sources and Preparation" collapse="true"}
+
+### Task 1: CBSA Population Breakdown
+
+```{r}
+load_cbsa_population <- function() {
+  data_dir <- fs::path("data", "mp03")
+  fs::dir_create(data_dir, recurse = TRUE)
+
+  cbsa_file <- fs::path(data_dir, "cbsa_population_chinese_2024_acs5.rds")
+
+  if (!fs::file_exists(cbsa_file)) {
+    population <- tidycensus::get_acs(
+      geography = "cbsa",
+      variables = c(
+        total_pop = "B01003_001",
+        chinese_pop = "B02018_002"
+      ),
+      year = 2024,
+      survey = "acs5",
+      output = "tidy"
+    ) |>
+      dplyr::select(-moe) |>
+      tidyr::pivot_wider(names_from = variable, values_from = estimate)
+
+    saveRDS(population, cbsa_file)
+  }
+
+  readRDS(cbsa_file)
+}
+
+cbsa_population <- load_cbsa_population()
+```
+
+### Task 2: NYC Tract Poppulation Breakdown
+```{r}
+load_nyc_tract_population <- function() {
+  data_dir <- fs::path("data", "mp03")
+  fs::dir_create(data_dir, recurse = TRUE)
+
+  tract_file <- fs::path(data_dir, "nyc_tract_population_chinese_2024_acs5.rds")
+
+  if (!fs::file_exists(tract_file)) {
+    population <- tidycensus::get_acs(
+      geography = "tract",
+      variables = c(
+        total_pop = "B01003_001",
+        chinese_pop = "B02018_002"
+      ),
+      state = "NY",
+      county = c("Bronx", "Kings", "New York", "Queens", "Richmond"),
+      year = 2024,
+      survey = "acs5",
+      geometry = TRUE
+    ) |>
+      dplyr::select(-moe) |>
+      tidyr::pivot_wider(names_from = variable, values_from = estimate)
+
+    saveRDS(population, tract_file)
+  }
+
+  readRDS(tract_file)
+}
+
+nyc_tract_population <- load_nyc_tract_population()
+```
+
+### Task 3: NYC Neighborhood Tabulation Areas
+```{r}
+load_nyc_nta <- function() {
+  data_dir <- fs::path("data", "mp03")
+  fs::dir_create(data_dir, recurse = TRUE)
+
+  nta_url <- "https://s-media.nyc.gov/agencies/dcp/assets/files/zip/data-tools/bytes/neighborhood-tabulation-areas/nynta2020_26d.zip"
+  nta_zip <- fs::path(data_dir, "nynta2020_26d.zip")
+  nta_dir <- fs::path(data_dir, "nynta2020_26d")
+
+  if (!fs::file_exists(nta_zip)) {
+    download.file(nta_url, destfile = nta_zip, mode = "wb")
+  }
+
+  if (!fs::dir_exists(nta_dir)) {
+    unzip(nta_zip, exdir = nta_dir)
+  }
+
+  nta_shp <- list.files(
+    nta_dir, pattern = "\\.shp$", recursive = TRUE, full.names = TRUE
+  )
+
+  sf::st_read(nta_shp, quiet = TRUE) |>
+    dplyr::select(NTA2020, NTAName, BoroName)
+}
+
+nyc_nta <- load_nyc_nta()
+```
+
+### Task 4:  Aggregate Tract Population to NTAs
+```{r}
+#| warning: false
+tracts_for_join <- sf::st_transform(
+  nyc_tract_population,
+  sf::st_crs(nyc_nta)
+)
+
+nta_population <- sf::st_join(
+  tracts_for_join,
+  dplyr::select(nyc_nta, NTA2020),
+  largest = TRUE
+) |>
+  sf::st_drop_geometry() |>
+  dplyr::filter(!is.na(NTA2020)) |>
+  dplyr::group_by(NTA2020) |>
+  dplyr::summarise(
+    total_pop = sum(total_pop),
+    chinese_pop = sum(chinese_pop)
+  )
+
+nyc_nta_population <- dplyr::left_join(
+  nyc_nta,
+  nta_population,
+  by = "NTA2020"
+)
+```
+### Task 5: Download PLUTO
+```{r}
+load_pluto <- function() {
+  data_dir <- fs::path("data", "mp03")
+  fs::dir_create(data_dir, recurse = TRUE)
+  pluto_file <- fs::path(data_dir, "pluto.csv")
+
+  pluto_types <- readr::cols(
+    bbl = readr::col_character(),
+    bct2020 = readr::col_character(),
+    .default = readr::col_double()
+  )
+
+  if (!fs::file_exists(pluto_file)) {
+    pluto_url <- "https://data.cityofnewyork.us/resource/64uk-42ks.csv"
+    fields <- c(
+      "bbl", "bct2020", "unitsres", "officearea",
+      "resarea", "numfloors", "bldgarea", "comarea"
+    )
+
+    page_size <- 20000
+    offset <- 0
+    pages <- list()
+
+    repeat {
+      response <- httr2::request(pluto_url) |>
+        httr2::req_url_query(
+          `$select` = paste(fields, collapse = ","),
+          `$order` = "bbl",
+          `$limit` = page_size,
+          `$offset` = offset
+        ) |>
+    httr2::req_retry(max_tries = 4) |>
+  httr2::req_perform()
+
+      page <- readr::read_csv(
+        I(httr2::resp_body_string(response)),
+        col_types = pluto_types
+      )
+
+      pages[[length(pages) + 1]] <- page
+
+      if (nrow(page) < page_size) {
+        break
+      }
+
+      offset <- offset + page_size
+    }
+
+    readr::write_csv(dplyr::bind_rows(pages), pluto_file)
+  }
+
+  readr::read_csv(pluto_file, col_types = pluto_types)
+}
+
+pluto <- load_pluto()
+```
+:::
+
+## Exploratory Analysis
+
+### Housing and Office Space
+
+#### Question 1: Office Floor Area
+```{r}
+top_office_tract <- pluto |>
+  dplyr::filter(!is.na(bct2020), bct2020 != "") |>
+  dplyr::group_by(bct2020) |>
+  dplyr::summarise(office_sqft = sum(officearea, na.rm = TRUE)) |>
+  dplyr::slice_max(office_sqft, n = 1)
+
+```
+`r top_office_tract$bct2020[1]` tract has the most office floor area with 
+`r format(top_office_tract$office_sqft[1], big.mark = ",", scientific = FALSE)` square feet in NYC.
+
+#### Question 2: Residential Units by Neighborhood
+
+```{r}
+#| warning: false
+
+borough_codes <- c(
+  "061" = "1", "005" = "2", "047" = "3",
+  "081" = "4", "085" = "5"
+)
+
+tract_to_nta <- sf::st_join(
+  dplyr::select(tracts_for_join, GEOID),
+  dplyr::select(nyc_nta, NTA2020, NTAName, BoroName),
+  largest = TRUE
+) |>
+  sf::st_drop_geometry() |>
+  dplyr::filter(!is.na(NTA2020)) |>
+  dplyr::mutate(
+    bct2020 = paste0(
+      borough_codes[substr(GEOID, 3, 5)],
+      substr(GEOID, 6, 11)
+    )
+  )
+
+top_residential_nta <- pluto |>
+  dplyr::group_by(bct2020) |>
+  dplyr::summarise(residential_units = sum(unitsres, na.rm = TRUE)) |>
+  dplyr::inner_join(tract_to_nta, by = "bct2020") |>
+  dplyr::group_by(NTA2020, NTAName, BoroName) |>
+  dplyr::summarise(
+    residential_units = sum(residential_units),
+    .groups = "drop"
+  ) |>
+  dplyr::slice_max(residential_units, n = 1)
+```
+
+**`r top_residential_nta$NTAName[1]`** (`r top_residential_nta$BoroName[1]`) have the most residential units with 
+**`r format(top_residential_nta$residential_units[1], big.mark = ",", scientific = FALSE)`** units.
+
+#### Question 3: Population Density by Census Tract
+
+```{r}
+housing_by_tract <- pluto |>
+  dplyr::filter(!is.na(bct2020), bct2020 != "") |>
+  dplyr::group_by(bct2020) |>
+  dplyr::summarise(
+    residential_sqft = sum(resarea, na.rm = TRUE),
+    residential_units = sum(unitsres, na.rm = TRUE)
+  )
+
+tract_housing <- nyc_tract_population |>
+  sf::st_drop_geometry() |>
+  dplyr::mutate(
+    bct2020 = paste0(
+      borough_codes[substr(GEOID, 3, 5)],
+      substr(GEOID, 6, 11)
+    )
+  ) |>
+  dplyr::select(bct2020, total_pop) |>
+  dplyr::filter(!is.na(total_pop)) |>
+  dplyr::inner_join(housing_by_tract, by = "bct2020")
+
+top_per_sqft <- tract_housing |>
+  dplyr::filter(residential_sqft > 0) |>
+  dplyr::mutate(density = total_pop / residential_sqft) |>
+  dplyr::slice_max(density, n = 1)
+
+top_per_unit <- tract_housing |>
+  dplyr::filter(residential_units > 0) |>
+  dplyr::mutate(density = total_pop / residential_units) |>
+  dplyr::slice_max(density, n = 1)
+
+dplyr::bind_rows(
+  dplyr::transmute(
+    top_per_sqft,
+    Measure = "Residents per square foot",
+    `Census tract (BCT2020)` = bct2020,
+    Density = density
+  ),
+  dplyr::transmute(
+    top_per_unit,
+    Measure = "Residents per housing unit",
+    `Census tract (BCT2020)` = bct2020,
+    Density = density
+  )
+) |>
+  knitr::kable(
+    digits = 4,
+    caption = "NYC census tracts with the highest residential population density"
+  )
+```
+Census tract 3001801 ranked first based on the residents per square foot and residents per housing unit both measures. 
+
+
+### Chinese Communities Across U.S. Metro Areas
+
+#### Question 4: Metro Areas with the Highest Chinese Population Shares
+
+```{r}
+top_chinese_metros <- cbsa_population |>
+  dplyr::filter(
+    grepl("Metro Area\\)?$", NAME),
+    GEOID != "35620",
+    total_pop > 0,
+    !is.na(chinese_pop)
+  ) |>
+  dplyr::mutate(chinese_share = chinese_pop / total_pop) |>
+  dplyr::slice_max(chinese_share, n = 5, with_ties = FALSE) |>
+  dplyr::arrange(dplyr::desc(chinese_share))
+
+top_chinese_metros |>
+  dplyr::transmute(
+    Rank = dplyr::row_number(),
+    `Metro area` = NAME,
+    `Chinese population` = format(
+      chinese_pop, big.mark = ",", scientific = FALSE, trim = TRUE
+    ),
+    `Share of metro population` = sprintf("%.2f%%", 100 * chinese_share)
+  ) |>
+  knitr::kable(
+    align = c("r", "l", "r", "r"),
+    caption = "Five metro areas with the highest Chinese population shares, excluding New York"
+  )
+```
+
+According to the table, **Urban Honolulu** has the highest proportion of Chinese resident, accounting for about **17.34%** of the total population. It is followed by San Jose-Sunnyvale at 12.72%, San Francisco at 12.55%, Kahului-Wailuku at 11.03%, and Los Angeles at 5.21%.
+**Note that these figures exclude New York**.
+
+#### Question 5: Chinese Population Across San Francisco
+
+```{r}
+#| fig-height: 4.5
+#| fig-width: 8
+
+sf_puma_names <- c(
+  "0607507" = "Bayview & Hunters Point",
+  "0607508" = "Richmond, Western Addition & Presidio",
+  "0607509" = "Chinatown, North Beach & Russian Hill",
+  "0607510" = "South of Market & Mission",
+  "0607511" = "Central & Bernal Heights",
+  "0607512" = "Outer Sunset & Inner Sunset",
+  "0607513" = "Ingleside & South Central",
+  "0607514" = "Western Addition & Marina"
+)
+
+sf_chinese_population <- tidycensus::get_acs(
+  geography = "puma",
+  state = "CA",
+  variables = c(total_pop = "B01003_001", chinese_pop = "B02018_002"),
+  year = 2024,
+  survey = "acs5",
+  output = "wide"
+) |>
+  dplyr::filter(GEOID %in% names(sf_puma_names), total_popE > 0) |>
+  dplyr::mutate(
+    area = unname(sf_puma_names[GEOID]),
+    chinese_share = chinese_popE / total_popE
+  )
+
+ggplot2::ggplot(
+  sf_chinese_population,
+  ggplot2::aes(x = chinese_share, y = reorder(area, chinese_share))
+) +
+  ggplot2::geom_col(fill = "#24676E", width = 0.65) +
+  ggplot2::scale_x_continuous(
+    labels = scales::label_percent(accuracy = 1),
+    expand = ggplot2::expansion(mult = c(0, 0.05))
+  ) +
+  ggplot2::labs(
+    x = "Chinese share of local population",
+    y = NULL,
+    caption = "Source: 2020–2024 American Community Survey, 5-year estimates"
+  ) +
+  ggplot2::theme_minimal(base_size = 12) +
+  ggplot2::theme(panel.grid.major.y = ggplot2::element_blank())
+```
+San Francisco's Chinese population is unevenly distributed, clustering heavily in the southern and western districts—led by **Bayview & Hunters Point** with **36%**, Sunset with 35%, and Ingleside with 32%. Historic hubs like Chinatown with 25% and Richmond with 23% follow, while central and northern neighborhoods like Marina with 10% and Bernal Heights with 9% have the lowest shares.
+
+#### Question 6: Share of the U.S. Chinese Population by Metro Area
+
+```{r}
+#| message: false
+
+us_chinese_population <- tidycensus::get_acs(
+  geography = "us",
+  variables = "B02018_002",
+  year = 2024,
+  survey = "acs5"
+) |>
+  dplyr::pull(estimate)
+
+new_york_metro <- cbsa_population |>
+  dplyr::filter(GEOID == "35620")
+
+other_major_metros <- cbsa_population |>
+  dplyr::filter(
+    grepl("Metro Area\\)?$", NAME),
+    GEOID != "35620",
+    !is.na(chinese_pop)
+  ) |>
+  dplyr::slice_max(chinese_pop, n = 5, with_ties = FALSE) |>
+  dplyr::arrange(dplyr::desc(chinese_pop))
+
+dplyr::bind_rows(
+  dplyr::select(new_york_metro, NAME, chinese_pop),
+  dplyr::select(other_major_metros, NAME, chinese_pop),
+  dplyr::summarise(
+    other_major_metros,
+    NAME = "Other five metros combined",
+    chinese_pop = sum(chinese_pop)
+  )
+) |>
+  dplyr::transmute(
+    `Metro area` = NAME,
+    `Chinese population` = format(
+      chinese_pop, big.mark = ",", scientific = FALSE, trim = TRUE
+    ),
+    `Share of U.S. Chinese population` = sprintf(
+      "%.2f%%", 100 * chinese_pop / us_chinese_population
+    )
+  ) |>
+  knitr::kable(align = c("l", "r", "r"))
+```
+
+According to the table, **15.99%** of all U.S. Chinese residents live in the New York metro area, while **34.34%** live across the next five largest metro areas combined (**Los Angeles, San Francisco, San Jose, Seattle, and Boston**). Together, these six metros account for 50.33% of the U.S. Chinese population.
+
+### Housing and Land Use in NYC
+
+#### Question 7: Population and Housing Units
+
+```{r}
+#| fig-width: 8
+#| fig-height: 5
+
+ggplot2::ggplot(
+  tract_housing,
+  ggplot2::aes(x = residential_units, y = total_pop)
+) +
+  ggplot2::geom_point(color = "#24676E", alpha = 0.3, size = 1.4) +
+  ggplot2::geom_smooth(
+    ggplot2::aes(color = "Linear fit"),
+    method = "lm", formula = y ~ x, se = FALSE
+  ) +
+  ggplot2::geom_smooth(
+    ggplot2::aes(color = "Smoothed trend"),
+    method = "loess", formula = y ~ x, se = FALSE
+  ) +
+  ggplot2::scale_color_manual(
+    values = c("Linear fit" = "#294B70", "Smoothed trend" = "#B65A37")
+  ) +
+  ggplot2::scale_x_continuous(labels = scales::label_comma()) +
+  ggplot2::scale_y_continuous(labels = scales::label_comma()) +
+  ggplot2::labs(
+    x = "Residential units",
+    y = "Total population",
+    color = NULL,
+    caption = "Sources: 2020–2024 ACS 5-year estimates and NYC PLUTO"
+  ) +
+  ggplot2::theme_minimal(base_size = 12) +
+  ggplot2::theme(legend.position = "bottom")
+```
+
+More residential units generally mean more people, with most tracts below 3,000 units.
+
+A straight line doesn't capture the full range and diverges from the smoothed curve on the right, but sparse points there make the tail drop uncertain.
+
+#### Question 8: NYC Neighborhoods with the Tallest Buildings
+
+```{r}
+tallest_nta <- pluto |>
+   dplyr::filter(
+    numfloors > 0,
+    !(sub("\\..*$", "", bbl) %in% "3053460017" &
+      dplyr::near(numfloors, 342.87))
+  ) |>
+  dplyr::inner_join(tract_to_nta, by = "bct2020") |>
+  dplyr::group_by(NTA2020, NTAName, BoroName) |>
+  dplyr::summarise(
+    max_floors = max(numfloors),
+    .groups = "drop"
+  ) |>
+  dplyr::slice_max(max_floors, n = 5)
+
+tallest_nta |>
+  dplyr::transmute(
+    Neighborhood = NTAName,
+    Borough = BoroName,
+    `Maximum floors` = max_floors
+  ) |>
+  knitr::kable(align = c("l", "l", "r"))
+```
+
+Excluding a misrecorded 342.87-floor warehouse in Borough Park, the NTAs with the tallest buildings are **Financial District–Battery Park City** with **104 floors**, **Midtown South–Flatiron–Union Square** with **102**, **Midtown–Times Square** with **98**, **East Midtown–Turtle Bay** with **77**, and **Downtown Brooklyn–DUMBO–Boerum Hill** with **74**.
+
+#### Question 9: Population Density Across NYC
+
+```{r}
+#| column: page
+#| message: false
+#| fig-width: 7
+#| fig-height: 7
+
+nyc_tract_density <- tigris::tracts(
+  state = "NY",
+  county = names(borough_codes),
+  year = 2024,
+  cb = TRUE
+) |>
+  dplyr::select(GEOID, ALAND) |>
+  dplyr::left_join(
+    nyc_tract_population |>
+      sf::st_drop_geometry() |>
+      dplyr::select(GEOID, total_pop),
+    by = "GEOID"
+  ) |>
+  dplyr::mutate(
+    land_sq_mi = ALAND / 2589988.11,
+    people_per_sq_mi = total_pop / dplyr::na_if(land_sq_mi, 0)
+  )
+
+density_labels <- c("Under 10k", "10k–<25k", "25k–<50k",
+                    "50k–<100k", "100k+")
+
+nyc_tract_density$density_band <- cut(
+  nyc_tract_density$people_per_sq_mi,
+  breaks = c(0, 10000, 25000, 50000, 100000, Inf),
+  labels = density_labels,
+  right = FALSE
+)
+
+density_labels <- c(
+  "Under 10k", "10k–<25k", "25k–<50k", "50k–<100k", "100k+"
+)
+
+density_map <- nyc_tract_density |>
+  sf::st_transform(4326) |>
+  dplyr::mutate(
+    density_band = cut(
+      people_per_sq_mi,
+      breaks = c(0, 10000, 25000, 50000, 100000, Inf),
+      labels = density_labels,
+      right = FALSE
+    ),
+    tract_info = dplyr::if_else(
+      is.na(people_per_sq_mi),
+      paste("Tract", GEOID, "· Density unavailable"),
+      paste(
+        "Tract", GEOID, "·",
+        scales::comma(people_per_sq_mi, accuracy = 1),
+        "residents per square mile"
+      )
+    )
+  )
+
+density_colors <- c("#5D9FBE", "#B7D5E6", "#F6EBDD", "#FCC58D", "#E87918")
+density_palette <- leaflet::colorFactor(
+  palette = density_colors,
+  levels = density_labels,
+  na.color = "#E5E7EB"
+)
+
+# Locate two example tracts from the same data used to color the map.
+annotation_tracts <- density_map[!sf::st_is_empty(sf::st_geometry(density_map)), ] |>
+  dplyr::filter(is.finite(people_per_sq_mi), people_per_sq_mi > 0) |>
+  dplyr::mutate(county = substr(GEOID, 1, 5))
+
+manhattan_tract <- annotation_tracts |>
+  dplyr::filter(county == "36061") |>
+  dplyr::slice_max(people_per_sq_mi, n = 1, with_ties = FALSE)
+
+staten_island_tract <- annotation_tracts |>
+  dplyr::filter(county == "36085") |>
+  dplyr::slice_min(
+    abs(people_per_sq_mi - stats::median(people_per_sq_mi)),
+    n = 1, with_ties = FALSE
+  )
+
+annotation_data <- Map(
+  function(tract, title, detail, side) {
+    if (nrow(tract) == 0L) return(NULL)
+    point <- sf::st_geometry(tract) |>
+      sf::st_transform(2263) |>
+      sf::st_point_on_surface() |>
+      sf::st_transform(4326) |>
+      sf::st_coordinates()
+
+    list(
+      lat = point[1, "Y"],
+      lng = point[1, "X"],
+      title = title,
+      detail = detail,
+      value = paste0(
+        formatC(tract$people_per_sq_mi, format = "f", digits = 0, big.mark = ","),
+        " residents / sq mi"
+      ),
+      side = side
+    )
+  },
+  list(staten_island_tract, manhattan_tract),
+  c("Staten Island", "Manhattan"),
+  c("Near the median for populated tracts", "Highest-density tract in the borough"),
+  c("left", "right")
+)
+annotation_data <- unname(Filter(Negate(is.null), annotation_data))
+
+borough_labels <- data.frame(
+  name = c("MANHATTAN", "BRONX", "QUEENS", "BROOKLYN", "STATEN ISLAND"),
+  lng = c(-74.010, -73.873, -73.804, -73.958, -74.155),
+  lat = c(40.746, 40.862, 40.733, 40.635, 40.563)
+)
+
+legend_labels <- c("<10k", "10–<25k", "25–<50k", "50–<100k", "100k+")
+legend_items <- lapply(seq_along(density_colors), function(i) {
+  htmltools::tags$div(
+    style = "text-align:center;font-size:10px;white-space:nowrap;",
+    htmltools::tags$div(
+      style = paste0("height:8px;margin-bottom:3px;background:", density_colors[i])
+    ),
+    legend_labels[i]
+  )
+})
+
+density_legend <- htmltools::tags$div(
+  style = "background:#fff;padding:8px 10px;color:#172735;",
+  htmltools::tags$strong("Residents per square mile"),
+  htmltools::tags$div(
+    style = "display:grid;grid-template-columns:repeat(5,auto);gap:3px;margin-top:5px;",
+    legend_items
+  ),
+  if (anyNA(density_map$density_band)) {
+    htmltools::tags$div(style = "font-size:10px;", "Gray: no data")
+  }
+)
+
+leaflet::leaflet(
+  density_map,
+  height = 740,
+  options = leaflet::leafletOptions(
+    scrollWheelZoom = FALSE, zoomSnap = 0.25, maxZoom = 17,
+    attributionControl = FALSE
+  )
+) |>
+  leaflet::addPolygons(
+    fillColor = ~density_palette(density_band),
+    fillOpacity = 1, color = "#FFFFFF", weight = 0.55, opacity = 0.85,
+    popup = ~tract_info,
+    popupOptions = leaflet::popupOptions(autoPan = FALSE),
+    highlightOptions = leaflet::highlightOptions(
+      color = "#17334D", weight = 1.5, opacity = 1, bringToFront = TRUE
+    )
+  ) |>
+  leaflet::addLabelOnlyMarkers(
+    data = borough_labels, lng = ~lng, lat = ~lat, label = ~name,
+    labelOptions = leaflet::labelOptions(
+      permanent = TRUE, textOnly = TRUE, direction = "center", textsize = "10px",
+      style = list(
+        color = "#17334D", "font-weight" = "700", "letter-spacing" = "0.08em",
+        "text-shadow" = "0 0 3px #FFFFFF, 0 0 5px #FFFFFF"
+      )
+    )
+  ) |>
+  leaflet::addControl(
+    html = as.character(density_legend), position = "topright",
+    className = "nyc-density-legend"
+  ) |>
+  leaflet::addControl(
+    html = '<button type="button" class="nyc-reset-view">Reset view</button>',
+    position = "bottomleft", className = "nyc-map-controls"
+  ) |>
+  (function(map) {
+  for (note in annotation_data) {
+    left <- note$side == "left"
+    tip <- c(note$lng, note$lat)
+
+   start <- tip + if (left) c(-0.043, 0.047) else c(0.220, 0.026)
+   bend  <- tip + if (left) c(-0.043, 0.016) else c(0.115, 0.028)
+
+    # Sample a quadratic curve from the note to the census tract.
+    t <- seq(0, 1, length.out = 40)
+    curve <- outer((1 - t)^2, start) +
+      outer(2 * (1 - t) * t, bend) +
+      outer(t^2, tip)
+
+    angle <- atan2(tip[2] - bend[2], (tip[1] - bend[1]) * 0.76)
+    wings <- angle + c(-0.5, 0.5)
+    arrowhead <- rbind(
+      tip - 0.004 * c(cos(wings[1]) / 0.76, sin(wings[1])),
+      tip,
+      tip - 0.004 * c(cos(wings[2]) / 0.76, sin(wings[2]))
+    )
+
+    for (line in list(curve, arrowhead)) {
+      map <- leaflet::addPolylines(
+        map, lng = line[, 1], lat = line[, 2],
+        color = "#181818", weight = 2, opacity = 1,
+        options = leaflet::pathOptions(interactive = FALSE, smoothFactor = 0)
+      )
+    }
+
+    label <- paste0(
+      "<strong>", htmltools::htmlEscape(note$title), "</strong><br>",
+      htmltools::htmlEscape(note$detail), "<br>",
+      htmltools::htmlEscape(note$value)
+    )
+
+    map <- leaflet::addLabelOnlyMarkers(
+      map, lng = start[1], lat = start[2],
+      label = list(htmltools::HTML(label)),
+      labelOptions = leaflet::labelOptions(
+        permanent = TRUE,
+        textOnly = TRUE,
+        direction = if (left) "top" else "right",
+        offset = if (left) c(0, -6) else c(6, 0),
+        textsize = "12px",
+        style = list(
+          color = "#181818",
+          background = "#FFFFFF",
+          padding = "3px 5px",
+          "line-height" = "1.25"
+        )
+      )
+    )
+  }
+
+  map
+})() |>
+  htmlwidgets::onRender(
+    "function(el, x, b) {
+      const map = this;
+      map.getContainer().style.backgroundColor = '#fff';
+
+      function resetView() {
+        map.closePopup();
+        map.fitBounds([[b[1], b[0]], [b[3], b[2]]], {
+          paddingTopLeft: [24, 58],
+          paddingBottomRight: [24, 25],
+          animate: false
+        });
+      }
+
+      const reset = el.querySelector('.nyc-reset-view');
+      if (reset) {
+        L.DomEvent.disableClickPropagation(reset);
+        reset.addEventListener('click', resetView);
+      }
+
+      map.eachLayer(function(layer) {
+        if (layer instanceof L.Polygon) {
+          layer.on('click', function() {
+            map.fitBounds(layer.getBounds(), {
+              padding: [36, 36], maxZoom: 16, animate: false
+            });
+          });
+        }
+      });
+
+      resetView();
+    }",
+    data = as.numeric(sf::st_bbox(density_map))
+  )
+```
+*Data sources: U.S. Census Bureau, 2020–2024 American Community Survey (5-year estimates) and 2024 Census tract boundaries.*
+
+#### Question 10: Residents in Primarily Commercial Areas
+
+```{r}
+commercial_tracts <- pluto |>
+  dplyr::filter(
+    !is.na(bct2020),
+    bct2020 != "",
+    bldgarea > 0,
+    comarea >= 0
+  ) |>
+  dplyr::group_by(bct2020) |>
+  dplyr::summarise(
+    commercial_share = sum(comarea) / sum(bldgarea),
+    .groups = "drop"
+  ) |>
+  dplyr::filter(commercial_share > 0.50)
+
+borough_names <- c(
+  "005" = "Bronx",
+  "047" = "Brooklyn",
+  "061" = "Manhattan",
+  "081" = "Queens",
+  "085" = "Staten Island"
+)
+
+commercial_residents <- nyc_tract_population |>
+  sf::st_drop_geometry() |>
+  dplyr::mutate(
+    county = substr(GEOID, 3, 5),
+    borough = unname(borough_names[county]),
+    bct2020 = paste0(borough_codes[county], substr(GEOID, 6, 11))
+  ) |>
+  dplyr::inner_join(commercial_tracts, by = "bct2020") |>
+  dplyr::filter(!is.na(total_pop)) |>
+  dplyr::summarise(
+    estimated_residents = sum(total_pop),
+    .by = borough
+  ) |>
+  tidyr::complete(
+    borough = unname(borough_names),
+    fill = list(estimated_residents = 0)
+  )
+
+city_total <- sum(commercial_residents$estimated_residents)
+
+ggplot2::ggplot(
+  commercial_residents,
+  ggplot2::aes(
+    x = estimated_residents,
+    y = reorder(borough, estimated_residents)
+  )
+) +
+  ggplot2::geom_col(fill = "#24676E", width = 0.65) +
+  ggplot2::geom_text(
+    ggplot2::aes(label = scales::comma(estimated_residents)),
+    hjust = -0.15,
+    size = 3.8
+  ) +
+  ggplot2::scale_x_continuous(
+    labels = scales::label_comma(),
+    expand = ggplot2::expansion(mult = c(0, 0.22))
+  ) +
+  ggplot2::labs(
+    title = "Residents in primarily commercial areas",
+    subtitle = paste0("NYC total: ", scales::comma(city_total), " residents"),
+    x = "Estimated residents",
+    y = NULL,
+    caption = paste(
+      "Primarily commercial: more than 50% of floor area is commercial.",
+      "Sources: 2020–2024 ACS 5-year estimates and NYC PLUTO.",
+      sep = "\n"
+    )
+  ) +
+  ggplot2::theme_minimal(base_size = 12) +
+  ggplot2::theme(
+    panel.grid.major.y = ggplot2::element_blank(),
+    panel.grid.minor = ggplot2::element_blank(),
+    plot.title = ggplot2::element_text(face = "bold"),
+    plot.caption = ggplot2::element_text(hjust = 0)
+  )
+```
+
+There are a total of 557,913 New Yorkers in primarily commercial areas. 
+
+## Atlas of Chinese American Communities
+
+### Chinese Population Across U.S. Metro Areas
+
+```{r}
+#| label: fig-chinese-population-us
+#| fig-width: 9
+#| fig-height: 5.5
+
+atlas_metro_population <- cbsa_population |>
+  dplyr::filter(
+    endsWith(NAME, " Metro Area"),
+    !endsWith(NAME, ", PR Metro Area"),
+    chinese_pop > 0
+  ) |>
+  dplyr::select(GEOID, chinese_pop)
+
+atlas_states <- tigris::states(
+  year = 2024, cb = TRUE, resolution = "20m"
+) |>
+  dplyr::filter(as.integer(STATEFP) <= 56) |>
+  tigris::shift_geometry(geoid_column = "STATEFP", position = "below")
+
+atlas_metros <- tigris::core_based_statistical_areas(
+  year = 2024, cb = TRUE, resolution = "5m"
+) |>
+  dplyr::select(GEOID) |>
+  dplyr::inner_join(atlas_metro_population, by = "GEOID") |>
+  tigris::shift_geometry(position = "below") |>
+  dplyr::arrange(dplyr::desc(chinese_pop))
+
+atlas_metro_points <- sf::st_set_geometry(
+  atlas_metros,
+  sf::st_point_on_surface(sf::st_geometry(atlas_metros))
+)
+
+atlas_labels <- cbsa_population |>
+  dplyr::filter(endsWith(NAME, " Metro Area")) |>
+  dplyr::mutate(
+    metro = dplyr::case_when(
+      startsWith(NAME, "New York-") ~ "New York",
+      startsWith(NAME, "Boston-") ~ "Boston",
+      startsWith(NAME, "Seattle-") ~ "Seattle",
+      startsWith(NAME, "San Francisco-") ~ "San Francisco",
+      startsWith(NAME, "San Jose-") ~ "San Jose",
+      startsWith(NAME, "Los Angeles-") ~ "Los Angeles"
+    )
+  ) |>
+  dplyr::filter(!is.na(metro)) |>
+  dplyr::select(GEOID, metro)
+
+atlas_label_points <- atlas_metro_points |>
+  dplyr::inner_join(atlas_labels, by = "GEOID")
+
+atlas_bounds <- atlas_states |>
+  dplyr::filter(!STATEFP %in% c("02", "15")) |>
+  sf::st_bbox()
+
+atlas_width <- unname(atlas_bounds["xmax"] - atlas_bounds["xmin"])
+atlas_height <- unname(atlas_bounds["ymax"] - atlas_bounds["ymin"])
+atlas_xy <- sf::st_coordinates(atlas_label_points)
+
+atlas_callouts <- atlas_label_points |>
+  sf::st_drop_geometry() |>
+  dplyr::mutate(
+    point_x = atlas_xy[, "X"],
+    point_y = atlas_xy[, "Y"],
+    west = !metro %in% c("New York", "Boston"),
+    label_x = dplyr::if_else(
+      west,
+      unname(atlas_bounds["xmin"]) - 0.02 * atlas_width,
+      unname(atlas_bounds["xmax"]) + 0.01 * atlas_width
+    ),
+    label_y = unname(atlas_bounds["ymin"]) + atlas_height *
+      dplyr::case_when(
+        metro == "Seattle" ~ 0.91,
+        metro == "San Francisco" ~ 0.70,
+        metro == "San Jose" ~ 0.55,
+        metro == "Los Angeles" ~ 0.39,
+        metro == "Boston" ~ 0.84,
+        metro == "New York" ~ 0.66
+      ),
+    line_x = label_x + dplyr::if_else(west, 0.012, -0.012) * atlas_width,
+    label_align = dplyr::if_else(west, 1, 0),
+    label_color = dplyr::if_else(metro == "New York", "#B65A37", "#24676E"),
+    map_label = paste0(metro, "\n", scales::comma(chinese_pop))
+  )
+
+atlas_highlighted_metros <- atlas_metros |>
+  dplyr::inner_join(atlas_labels, by = "GEOID") |>
+  dplyr::mutate(
+    label_color = dplyr::if_else(metro == "New York", "#B65A37", "#24676E")
+  )
+
+ggplot2::ggplot() +
+  ggplot2::geom_sf(
+    data = atlas_states,
+    fill = "#F3F0EA", color = "#D5D6D2", linewidth = 0.3
+  ) +
+  ggplot2::geom_sf(
+    data = atlas_highlighted_metros,
+    ggplot2::aes(fill = label_color),
+    color = NA
+  ) +
+  ggplot2::geom_segment(
+    data = atlas_callouts,
+    ggplot2::aes(
+      x = line_x, y = label_y, xend = point_x, yend = point_y
+    ),
+    color = "#657780", linewidth = 0.35
+  ) +
+  ggplot2::geom_text(
+    data = atlas_callouts,
+    ggplot2::aes(
+      x = label_x, y = label_y, label = map_label,
+      hjust = label_align, color = label_color
+    ),
+    fontface = "bold", size = 3.4, lineheight = 0.95
+  ) +
+  ggplot2::scale_fill_identity() +
+  ggplot2::scale_color_identity() +
+  ggplot2::coord_sf(datum = NA, clip = "off") +
+  ggplot2::labs(
+    subtitle = "Estimated Chinese population in six selected metro areas",
+    caption = paste(
+      "Source: U.S. Census Bureau, 2020–2024 ACS (5-year estimates), table B02018.",
+      "Alaska and Hawaii are shown as insets.",
+      sep = "\n"
+    )
+  ) +
+  ggplot2::theme_void(base_size = 12) +
+  ggplot2::theme(
+    plot.margin = ggplot2::margin(12, 65, 10, 72, unit = "pt"),
+    plot.subtitle = ggplot2::element_text(color = "#17334D"),
+    plot.caption = ggplot2::element_text(hjust = 0, color = "#52606D")
+  )
+```
+
+### Chinese Population Share Across New York City
+
+```{r}
+#| label: fig-chinese-population-nyc
+#| fig-cap: "Estimated Chinese population share by NYC Neighborhood Tabulation Area."
+#| fig-width: 8
+#| fig-height: 7
+#| message: false
+
+atlas_nyc <- nyc_nta_population |>
+  sf::st_transform(2263) |>
+  dplyr::mutate(
+    chinese_share = dplyr::if_else(
+      total_pop > 0,
+      chinese_pop / total_pop,
+      NA_real_
+    )
+  )
+
+atlas_nyc_labels <- atlas_nyc |>
+  dplyr::filter(!is.na(chinese_share)) |>
+  dplyr::mutate(
+    neighborhood = dplyr::case_when(
+      grepl("^Flushing($|[- ])", NTAName) ~ "Flushing",
+      grepl("^Chinatown($|[- ])", NTAName) ~ "Chinatown",
+      grepl("^Sunset Park($|[- ])", NTAName) ~ "Sunset Park"
+    )
+  ) |>
+  dplyr::filter(!is.na(neighborhood)) |>
+  dplyr::slice_max(chinese_pop, n = 1, by = neighborhood, with_ties = FALSE) |>
+  dplyr::mutate(
+    map_label = paste0(
+      neighborhood, "\n", scales::percent(chinese_share, accuracy = 0.1)
+    )
+  )
+
+atlas_nyc_points <- sf::st_set_geometry(
+  atlas_nyc_labels,
+  sf::st_point_on_surface(sf::st_geometry(atlas_nyc_labels))
+)
+
+ggplot2::ggplot(atlas_nyc) +
+  ggplot2::geom_sf(
+    ggplot2::aes(fill = chinese_share),
+    color = "white", linewidth = 0.25
+  ) +
+  ggplot2::geom_sf(
+    data = atlas_nyc_points,
+    shape = 21, fill = "#B65A37", color = "white",
+    size = 2.8, stroke = 0.4
+  ) +
+  ggplot2::geom_sf_label(
+    data = atlas_nyc_points,
+    ggplot2::aes(label = map_label),
+    nudge_y = 4500, size = 3.4, fontface = "bold",
+    color = "#17334D", fill = "white"
+  ) +
+  ggplot2::scale_fill_gradient(
+    name = "Share of residents",
+    low = "#EDF5F3",
+    high = "#17545C",
+    labels = scales::label_percent(),
+    na.value = "#E0E0E0"
+  ) +
+  ggplot2::coord_sf(datum = NA) +
+  ggplot2::labs(
+    caption = paste(
+      "Sources: 2020–2024 ACS (5-year estimates) and NYC Department of City Planning.",
+      "Gray areas have no estimated share.",
+      sep = "\n"
+    )
+  ) +
+  ggplot2::theme_void(base_size = 12) +
+  ggplot2::theme(
+    legend.position = "bottom",
+    plot.caption = ggplot2::element_text(hjust = 0, color = "#52606D")
+  )
+```
+
+The U.S. has always been a country of immigrants, and people from all over the world come here looking for better jobs and a new start. Within the Asian American community, Chinese Americans make up a really big part of that story. To see where everyone actually lives, I used 2020–2024 ACS data from the U.S. Census to make Figure 1, which maps out the estimated Chinese population in six major U.S. metro areas.
+
+Looking at Figure 1, it is pretty clear that most Chinese residents are clustered along the East and West Coasts. The New York metro area comes out on top with about 881,137 Chinese residents, and the Los Angeles metro area is second with around 675,744. Over on the West Coast, the San Francisco metro area also has a huge community at 582,752, while San Jose has 250,435 and Seattle has 194,813. Back on the East Coast, the Boston metro area has roughly 188,860 Chinese residents.
+
+Since New York has the biggest numbers, I zoomed in on the city in Figure 2 to see the share of Chinese residents by neighborhood. The darker green spots on the map show where Chinese communities are most concentrated and mostly in Queens, Lower Manhattan, and southern Brooklyn. Out of the three neighborhoods I labeled, Flushing has the highest share at 60.1%, followed by Manhattan’s Chinatown at 56.2%, and Sunset Park in Brooklyn at 44.6%.
+
+Honestly, I think Flushing stays so popular largely because its business district is booming and constantly changing. A report from the NYC Department of Small Business Services names the corner of Main Street and Roosevelt Avenue as downtown Flushing’s main commercial hub. When I walk around the area myself, especially near Tangram, I can really see that growth happening. New trendy restaurants, bubble tea shops, retail chains, and modern high-rise apartments are popping up everywhere. Unlike older Chinatown that mostly sell daily groceries and basics, this newer side of Flushing gives you the comfort of speaking Chinese alongside a modern city vibe. For people in my generation, that combination makes Flushing a really fun and convenient place to live and work.
+
+
+::: {.callout-note title="AI Usage Statement" collapse="true"}
+
+ChatGPT was used to help write the code in this project, and provide background and information on the topic and to brainstorm with me. All non-code text was generated without the use of any Generative AI tools.
+
+:::
